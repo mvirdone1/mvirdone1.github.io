@@ -5,7 +5,7 @@ const DEFAULTS = ['mammoth','bigsky','solitude'];
 const COLORS = ['#2563eb','#ef4444','#10b981','#f59e0b','#a855f7'];
 const MAX = 5;
 const $ = id => document.getElementById(id);
-const st = {list:[], units:'imp', days:16, cum:true};
+const st = {list:[], units:'imp', days:16, cum:true, theme:'auto'};
 const cache = new Map();
 let charts = [];
 let renderSeq = 0;
@@ -14,16 +14,18 @@ let renderSeq = 0;
 const clean = s => String(s).replace(/[:,~]/g,' ').trim();
 function nextColor(){ const used=new Set(st.list.map(r=>r.color)); return COLORS.find(c=>!used.has(c)) || COLORS[0]; }
 function mk(p){ return {id:p.id||null,name:p.id?label(p):p.name,lat:+p.lat,lon:+p.lon,elev:Math.round(+p.elev),color:nextColor()}; }
-function ser(r){ return r.id ? r.id : [clean(r.name),r.lat,r.lon,r.elev].join(':'); }
+// base-depth override (cm) is appended as ~<cm>, e.g. mammoth~120 (clean() strips '~' from names, so it's safe)
+function ser(r){ return (r.id ? r.id : [clean(r.name),r.lat,r.lon,r.elev].join(':')) + (r.baseOverride!=null ? '~'+(+r.baseOverride.toFixed(1)) : ''); }
 function parseList(s){
   const out=[];
-  for(const part of s.split(',').filter(Boolean)){
+  for(const raw of s.split(',').filter(Boolean)){
+    const [part,ov]=raw.split('~');
     let e=null;
     if(part.includes(':')){
       const [n,la,lo,el]=part.split(':');
       if(n && isFinite(la) && isFinite(lo)) e={name:n,lat:+la,lon:+lo,elev:isFinite(el)&&el!==''?+el:0};
     } else e=PRESETS.find(p=>p.id===part);
-    if(e && out.length<MAX){ st.list=out; out.push(mk(e)); }
+    if(e && out.length<MAX){ st.list=out; const m=mk(e); if(ov!==undefined&&ov!==''&&isFinite(ov)&&+ov>=0)m.baseOverride=+ov; out.push(m); }
   }
   return out;
 }
@@ -43,7 +45,11 @@ function load(){
   if(['imp','met'].includes(q.get('u')))st.units=q.get('u');
   if(['7','16','35'].includes(q.get('d')))st.days=+q.get('d');
   st.cum=q.get('c')!=='0';
-  $('units').value=st.units; $('days').value=st.days; $('cum').checked=st.cum;
+  try{ const t=localStorage.getItem('gepsTheme'); if(['auto','light','dark'].includes(t))st.theme=t; }catch(e){}
+  $('units').value=st.units; $('days').value=st.days; $('cum').checked=st.cum; $('theme').value=st.theme;
+}
+function applyTheme(){
+  if(st.theme==='auto')delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme=st.theme;
 }
 
 /* ---------- data ---------- */
@@ -77,6 +83,42 @@ function series(j,v,cum){
   });
   return {dates,members};
 }
+// Current snow depth (cm) from Open-Meteo's regular forecast API (free, no key). It is a model value
+// for the grid cell, not a station reading, so it can be well off in steep terrain.
+const baseCache = new Map();
+function fetchBase(e){
+  const k=[e.lat,e.lon,e.elev].join(',');
+  if(baseCache.has(k))return baseCache.get(k);
+  const url=`https://api.open-meteo.com/v1/forecast?latitude=${e.lat}&longitude=${e.lon}&elevation=${e.elev}`+
+    `&hourly=snow_depth&past_days=1&forecast_days=1&timezone=auto`;
+  const p=fetch(url).then(r=>r.json()).then(j=>{
+    if(j.error||!j.hourly)return null;
+    const t=j.hourly.time, v=j.hourly.snow_depth;
+    const now=new Date(Date.now()+(j.utc_offset_seconds||0)*1000).toISOString().slice(0,13)+':00';
+    let i=t.indexOf(now); if(i<0)i=t.length-1;
+    for(;i>=0;i--){ if(v[i]!=null)return v[i]*100; }   // metres -> cm
+    return null;
+  }).catch(()=>null);
+  baseCache.set(k,p); return p;
+}
+// Depth per ensemble member: base + cumulative forecast snowfall (no melt or compaction).
+function depthSeries(j,base){
+  const t=j.hourly.time, idx=[]; t.forEach((_,i)=>{if(i%3===0)idx.push(i);});
+  const dates=idx.map(i=>t[i]);
+  const sKeys=Object.keys(j.hourly).filter(k=>k==='snowfall'||k.startsWith('snowfall_member'));
+  const members=sKeys.map(k=>{
+    const s=j.hourly[k];
+    const d=[]; let run=base, dead=false;
+    s.forEach((x,i)=>{
+      if(x==null)dead=true;
+      if(dead){d[i]=null;return;}
+      run+=x;
+      d[i]=run;
+    });
+    return idx.map(i=>d[i]==null?null:d[i]);
+  });
+  return {dates,members};
+}
 function pct(arr,q){
   const a=arr.filter(x=>x!=null).sort((x,y)=>x-y); if(a.length<3)return null;
   const p=(a.length-1)*q, lo=Math.floor(p), hi=Math.ceil(p);
@@ -87,13 +129,22 @@ function stats(d,q,conv){ return d.dates.map((_,i)=>{const x=pct(d.members.map(m
 /* ---------- rendering ---------- */
 function renderChips(){
   const c=$('chips'); c.innerHTML='';
+  const imp=st.units==='imp', sU=imp?'in':'cm', f=x=>imp?x/2.54:x;
   st.list.forEach((r,i)=>{
     const d=document.createElement('div'); d.className='chip';
     const dot=document.createElement('span'); dot.className='dot'; dot.style.background=r.color;
     const n=document.createElement('span'); n.textContent=`${r.name} (${r.elev} m)`;
+    const lab=document.createElement('small'); lab.textContent='base';
+    const inp=document.createElement('input'); inp.type='number'; inp.step='any'; inp.min='0';
+    inp.title=`Current snow depth (${sU}). Prefilled from the model estimate; type the resort's reported base to override.`;
+    const cur=r.baseOverride!=null?r.baseOverride:r.baseAuto;
+    inp.value=cur!=null?f(cur).toFixed(imp?0:0):'';
+    inp.placeholder='…';
+    inp.onchange=()=>{ const v=parseFloat(inp.value); r.baseOverride=isFinite(v)&&v>=0?(imp?v*2.54:v):null; save(); if(r.baseOverride==null)renderChips(); draw(); };
+    const u=document.createElement('small'); u.textContent=sU;
     const x=document.createElement('button'); x.textContent='×'; x.title='Remove';
     x.onclick=()=>{st.list.splice(i,1);save();renderChips();draw();};
-    d.append(dot,n,x); c.append(d);
+    d.append(dot,n,lab,inp,u,x); c.append(d);
   });
 }
 function css(n){return getComputedStyle(document.documentElement).getPropertyValue(n).trim();}
@@ -122,17 +173,25 @@ async function draw(){
   $('t2').textContent=`Temperature – 25th/75th percentile band (${tU})`;
   $('t3').textContent=`Snow – median ${sLabel} (${sU})`;
   $('t4').textContent=`Snow – 25th/75th percentile band (${sU})`;
+  $('t5').textContent=`Snow depth – median, current + forecast (${sU})`;
+  $('t6').textContent=`Snow depth – 25th/75th percentile band (${sU})`;
   if(!st.list.length){$('status').textContent='Add a resort to begin.';return;}
   $('status').textContent='Loading…'; $('status').className='';
-  const res=await Promise.allSettled(st.list.map(getData));
+  const [res,bases]=await Promise.all([Promise.allSettled(st.list.map(getData)),Promise.all(st.list.map(e=>fetchBase(e)))]);
   if(seq!==renderSeq)return;
+  let chipsStale=false;
+  st.list.forEach((e,i)=>{ if(e.baseAuto!==bases[i]){e.baseAuto=bases[i];chipsStale=true;} });
+  if(chipsStale&&!document.activeElement?.closest?.('.chip'))renderChips();
   const errs=[], ok=[];
   res.forEach((r,i)=>{
     const e=st.list[i];
     if(r.status==='rejected'){errs.push(`${e.name}: ${r.reason.message}`);return;}
     const T=series(r.value,'temperature_2m',false);
     const S=series(r.value,'snowfall',st.cum);
+    const base=e.baseOverride!=null?e.baseOverride:(e.baseAuto||0);
+    const D=depthSeries(r.value,base);
     ok.push({e,dates:T.dates,
+      dMed:stats(D,.5,sConv),dLo:stats(D,.25,sConv),dHi:stats(D,.75,sConv),
       tMed:stats(T,.5,tConv),tLo:stats(T,.25,tConv),tHi:stats(T,.75,tConv),
       sMed:stats(S,.5,sConv),sLo:stats(S,.25,sConv),sHi:stats(S,.75,sConv),n:T.members.length});
   });
@@ -148,8 +207,11 @@ async function draw(){
     mkChart('c1',labels,ok.map(o=>line(o,o.tMed)),tU,false),
     mkChart('c2',labels,ok.flatMap(o=>band(o,o.tLo,o.tHi)),tU,false),
     mkChart('c3',labels,ok.map(o=>line(o,o.sMed)),sU,true),
-    mkChart('c4',labels,ok.flatMap(o=>band(o,o.sLo,o.sHi)),sU,true)];
+    mkChart('c4',labels,ok.flatMap(o=>band(o,o.sLo,o.sHi)),sU,true),
+    mkChart('c5',labels,ok.map(o=>line(o,o.dMed)),sU,true),
+    mkChart('c6',labels,ok.flatMap(o=>band(o,o.dLo,o.dHi)),sU,true)];
   const notes=ok.filter(o=>o.e.note).map(o=>`${o.e.name} ${o.e.note}`);
+  ok.forEach(o=>{ if(o.e.baseOverride==null&&o.e.baseAuto==null)notes.push(`${o.e.name}: no model snow depth available, depth starts at 0 (type a base in its chip)`); });
   const members=ok.length?` · ${ok[0].n} ensemble members`:'';
   $('status').className=errs.length?'err':'';
   $('status').textContent=errs.length?('Failed: '+errs.join(' | ')):(`Updated ${new Date().toLocaleTimeString()}${members}`+(notes.length?' · '+notes.join(', '):''));
@@ -174,7 +236,11 @@ $('cAdd').onclick=()=>{
   addEntry({name:n,lat:la,lon:lo,elev:el===''?0:el});
   ['cName','cLat','cLon','cElev'].forEach(i=>$(i).value='');
 };
-$('units').onchange=e=>{st.units=e.target.value;save();draw();};
+$('units').onchange=e=>{st.units=e.target.value;save();renderChips();draw();};
+$('theme').onchange=e=>{
+  st.theme=e.target.value; try{localStorage.setItem('gepsTheme',st.theme);}catch(err){}
+  applyTheme(); draw();
+};
 $('days').onchange=e=>{st.days=+e.target.value;save();draw();};
 $('cum').onchange=e=>{st.cum=e.target.checked;save();draw();};
 $('copyBtn').onclick=async()=>{
@@ -188,4 +254,4 @@ $('resetBtn').onclick=()=>{
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>draw());
 
 $('presets').innerHTML=[...PRESETS].sort((a,b)=>a.name.localeCompare(b.name)).map(p=>`<option value="${label(p)}">`).join('');
-load(); save(); renderChips(); draw();
+load(); applyTheme(); save(); renderChips(); draw();

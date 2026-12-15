@@ -6,6 +6,7 @@
   <link rel="icon" type="image/png" href="mv-favicon.png" />
 
   <title>Ski Forecast Dashboard</title>
+  <script>try { var t = localStorage.getItem("gepsTheme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) { }</script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <style>
     :root {
@@ -17,8 +18,13 @@
       --bd: #d0d5dd
     }
 
+    :root[data-theme="light"] {
+      color-scheme: light
+    }
+
     @media(prefers-color-scheme:dark) {
-      :root {
+      :root:not([data-theme="light"]) {
+        color-scheme: dark;
         --bg: #0f141a;
         --card: #171e27;
         --text: #e6e9ee;
@@ -26,6 +32,16 @@
         --grid: #2a3441;
         --bd: #334155
       }
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0f141a;
+      --card: #171e27;
+      --text: #e6e9ee;
+      --muted: #98a2b3;
+      --grid: #2a3441;
+      --bd: #334155
     }
 
     * {
@@ -122,6 +138,17 @@
       color: var(--muted)
     }
 
+    .chip input[type=number] {
+      width: 64px;
+      padding: 1px 4px;
+      border-radius: 4px;
+      font-size: 13px
+    }
+
+    .chip small {
+      color: var(--muted)
+    }
+
     .grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -194,6 +221,11 @@
           <option value="35">Up to 35 days</option>
         </select>
         <label><input type="checkbox" id="cum" checked> Cumulative snow</label>
+        <select id="theme" title="Color theme">
+          <option value="auto">Theme: auto</option>
+          <option value="light">Theme: light</option>
+          <option value="dark">Theme: dark</option>
+        </select>
         <button id="copyBtn">Copy link</button>
         <button id="resetBtn">Reset</button>
       </div>
@@ -228,13 +260,24 @@
         <h2 id="t4"></h2>
         <div class="cbox"><canvas id="c4"></canvas></div>
       </div>
+      <div class="panel">
+        <h2 id="t5"></h2>
+        <div class="cbox"><canvas id="c5"></canvas></div>
+      </div>
+      <div class="panel">
+        <h2 id="t6"></h2>
+        <div class="cbox"><canvas id="c6"></canvas></div>
+      </div>
     </div>
 
     <footer>
       Data: Canadian GEPS (GEM global ensemble, 21 members) via <a href="https://open-meteo.com/">Open-Meteo.com</a>,
       adjusted to the elevation set for each resort.
       Points are every 3 hours in each resort's local time (cumulative snow starts at today 00:00). Snowfall is
-      model-derived from precipitation and temperature. Resort coordinates/elevations (ski-areas.js) are approximate.
+      model-derived from precipitation and temperature. Snow depth = current depth (Open-Meteo model estimate, or the
+      base you type
+      into a resort's chip) + forecast snowfall; it ignores melt, compaction and wind redistribution, so treat it as a
+      guide. Resort coordinates/elevations (ski-areas.js) are approximate.
     </footer>
   </main>
 

@@ -5,7 +5,7 @@ const DEFAULTS = ['mammoth','bigsky','solitude'];
 const COLORS = ['#2563eb','#ef4444','#10b981','#f59e0b','#a855f7'];
 const MAX = 5;
 const $ = id => document.getElementById(id);
-const st = {list:[], units:'imp', days:16, cum:true, theme:'auto'};
+const st = {list:[], units:'imp', days:16, cum:true, theme:'auto', src:'geps'};
 const cache = new Map();
 let charts = [];
 let renderSeq = 0;
@@ -32,7 +32,7 @@ function parseList(s){
 function save(){
   const q=new URLSearchParams();
   q.set('r',st.list.map(ser).join(','));
-  q.set('u',st.units); q.set('d',st.days); if(!st.cum)q.set('c','0');
+  q.set('u',st.units); if(st.src!=='geps')q.set('s',st.src); q.set('d',st.days); if(!st.cum)q.set('c','0');
   try{ history.replaceState(null,'','?'+q.toString()); }catch(e){}
   try{ localStorage.setItem('gepsSki',q.toString()); }catch(e){}
 }
@@ -44,28 +44,32 @@ function load(){
   if(!st.list.length){ st.list=[]; DEFAULTS.forEach(id=>st.list.push(mk(PRESETS.find(p=>p.id===id)))); }
   if(['imp','met'].includes(q.get('u')))st.units=q.get('u');
   if(['7','16','35'].includes(q.get('d')))st.days=+q.get('d');
-  st.cum=q.get('c')!=='0';
+  st.cum=q.get('c')!=='0'; st.src=q.get('s')==='gdps'?'gdps':'geps';
   try{ const t=localStorage.getItem('gepsTheme'); if(['auto','light','dark'].includes(t))st.theme=t; }catch(e){}
-  $('units').value=st.units; $('days').value=st.days; $('cum').checked=st.cum; $('theme').value=st.theme;
+  $('units').value=st.units; $('days').value=st.days; $('cum').checked=st.cum; $('src').value=st.src; $('theme').value=st.theme;
 }
 function applyTheme(){
   if(st.theme==='auto')delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme=st.theme;
 }
 
 /* ---------- data ---------- */
-function fetchRes(e,days){
-  const k=[e.lat,e.lon,e.elev,days].join(',');
+function fetchRes(e,days,src){
+  const k=[e.lat,e.lon,e.elev,days,src].join(',');
   if(cache.has(k))return cache.get(k);
-  const url=`https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${e.lat}&longitude=${e.lon}&elevation=${e.elev}`+
+  const url=(src==='gdps'?'https://api.open-meteo.com/v1/forecast':'https://ensemble-api.open-meteo.com/v1/ensemble')+
+    `?latitude=${e.lat}&longitude=${e.lon}&elevation=${e.elev}`+
     `&hourly=temperature_2m,snowfall&models=gem_global&forecast_days=${days}&timezone=auto`;
   const p=fetch(url).then(async r=>{const j=await r.json().catch(()=>({}));
-    if(!r.ok||j.error)throw new Error(j.reason||('HTTP '+r.status)); return j;});
+    if(!r.ok||j.error)throw new Error(j.reason||('HTTP '+r.status));
+    if(src==='gdps'&&j.hourly)for(const v of ['temperature_2m','snowfall'])if(j.hourly[v]===undefined&&j.hourly[v+'_gem_global']!==undefined)j.hourly[v]=j.hourly[v+'_gem_global'];
+    return j;});
   cache.set(k,p); p.catch(()=>cache.delete(k)); return p;
 }
 async function getData(e){
-  try{ return await fetchRes(e,st.days); }
+  if(st.src==='gdps')return fetchRes(e,Math.min(st.days,10),'gdps');   // GDPS runs 10 days
+  try{ return await fetchRes(e,st.days,'geps'); }
   catch(err){
-    if(st.days>16){ try{ const j=await fetchRes(e,16); e.note='fell back to 16 days'; return j; }catch(e2){} }
+    if(st.days>16){ try{ const j=await fetchRes(e,16,'geps'); e.note='fell back to 16 days'; return j; }catch(e2){} }
     throw err;
   }
 }
@@ -120,7 +124,7 @@ function depthSeries(j,base){
   return {dates,members};
 }
 function pct(arr,q){
-  const a=arr.filter(x=>x!=null).sort((x,y)=>x-y); if(a.length<3)return null;
+  const a=arr.filter(x=>x!=null).sort((x,y)=>x-y); if(a.length<Math.min(3,arr.length))return null;
   const p=(a.length-1)*q, lo=Math.floor(p), hi=Math.ceil(p);
   return a[lo]+(a[hi]-a[lo])*(p-lo);
 }
@@ -169,11 +173,13 @@ async function draw(){
   const tU=imp?'°F':'°C', sU=imp?'in':'cm';
   const tConv=x=>imp?x*9/5+32:x, sConv=x=>imp?x/2.54:x;
   const sLabel=st.cum?'accumulated snowfall from today':'snowfall per 3 h';
-  $('t1').textContent=`Temperature – median, 3-hourly (${tU})`;
+  const gd=st.src==='gdps', mw=gd?'GDPS':'median';
+  [2,4,6].forEach(n=>{ $('t'+n).parentElement.style.display=gd?'none':''; });
+  $('t1').textContent=`Temperature – ${mw}, 3-hourly (${tU})`;
   $('t2').textContent=`Temperature – 25th/75th percentile band (${tU})`;
-  $('t3').textContent=`Snow – median ${sLabel} (${sU})`;
+  $('t3').textContent=`Snow – ${mw} ${sLabel} (${sU})`;
   $('t4').textContent=`Snow – 25th/75th percentile band (${sU})`;
-  $('t5').textContent=`Snow depth – median, current + forecast (${sU})`;
+  $('t5').textContent=`Snow depth – ${mw}, current + forecast (${sU})`;
   $('t6').textContent=`Snow depth – 25th/75th percentile band (${sU})`;
   if(!st.list.length){$('status').textContent='Add a resort to begin.';return;}
   $('status').textContent='Loading…'; $('status').className='';
@@ -205,14 +211,16 @@ async function draw(){
     line(o,hi,{borderWidth:1,borderColor:o.e.color+'aa',fill:'-1',backgroundColor:o.e.color+'33',label:o.e.name+' P75'})];
   charts=[
     mkChart('c1',labels,ok.map(o=>line(o,o.tMed)),tU,false),
-    mkChart('c2',labels,ok.flatMap(o=>band(o,o.tLo,o.tHi)),tU,false),
     mkChart('c3',labels,ok.map(o=>line(o,o.sMed)),sU,true),
+    mkChart('c5',labels,ok.map(o=>line(o,o.dMed)),sU,true)];
+  if(!gd)charts.push(
+    mkChart('c2',labels,ok.flatMap(o=>band(o,o.tLo,o.tHi)),tU,false),
     mkChart('c4',labels,ok.flatMap(o=>band(o,o.sLo,o.sHi)),sU,true),
-    mkChart('c5',labels,ok.map(o=>line(o,o.dMed)),sU,true),
-    mkChart('c6',labels,ok.flatMap(o=>band(o,o.dLo,o.dHi)),sU,true)];
+    mkChart('c6',labels,ok.flatMap(o=>band(o,o.dLo,o.dHi)),sU,true));
   const notes=ok.filter(o=>o.e.note).map(o=>`${o.e.name} ${o.e.note}`);
+  if(gd&&st.days>10)notes.push('GDPS is limited to 10 days');
   ok.forEach(o=>{ if(o.e.baseOverride==null&&o.e.baseAuto==null)notes.push(`${o.e.name}: no model snow depth available, depth starts at 0 (type a base in its chip)`); });
-  const members=ok.length?` · ${ok[0].n} ensemble members`:'';
+  const members=ok.length?(gd?' · GDPS deterministic run':` · ${ok[0].n} ensemble members`):'';
   $('status').className=errs.length?'err':'';
   $('status').textContent=errs.length?('Failed: '+errs.join(' | ')):(`Updated ${new Date().toLocaleTimeString()}${members}`+(notes.length?' · '+notes.join(', '):''));
 }
@@ -236,6 +244,7 @@ $('cAdd').onclick=()=>{
   addEntry({name:n,lat:la,lon:lo,elev:el===''?0:el});
   ['cName','cLat','cLon','cElev'].forEach(i=>$(i).value='');
 };
+$('src').onchange=e=>{st.src=e.target.value;save();draw();};
 $('units').onchange=e=>{st.units=e.target.value;save();renderChips();draw();};
 $('theme').onchange=e=>{
   st.theme=e.target.value; try{localStorage.setItem('gepsTheme',st.theme);}catch(err){}

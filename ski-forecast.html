@@ -211,6 +211,10 @@
         <input id="resortIn" list="presets" placeholder="Add resort (type to search)…">
         <datalist id="presets"></datalist>
         <button id="addBtn">Add</button>
+        <select id="src" title="Forecast source">
+          <option value="geps">GEPS (ensemble)</option>
+          <option value="gdps">GDPS (deterministic)</option>
+        </select>
         <select id="units">
           <option value="imp">°F / inches</option>
           <option value="met">°C / cm</option>
@@ -271,13 +275,11 @@
     </div>
 
     <footer>
-      Data: Canadian GEPS (GEM global ensemble, 21 members) via <a href="https://open-meteo.com/">Open-Meteo.com</a>,
-      adjusted to the elevation set for each resort.
+      Data: Canadian GEM models via <a href="https://open-meteo.com/">Open-Meteo.com</a>: GEPS (global ensemble, 21 members)
+      or GDPS (single deterministic run, 15 km, up to 10 days, so no percentile bands), adjusted to the elevation set for each resort.
       Points are every 3 hours in each resort's local time (cumulative snow starts at today 00:00). Snowfall is
-      model-derived from precipitation and temperature. Snow depth = current depth (Open-Meteo model estimate, or the
-      base you type
-      into a resort's chip) + forecast snowfall; it ignores melt, compaction and wind redistribution, so treat it as a
-      guide. Resort coordinates/elevations (ski-areas.js) are approximate.
+      model-derived from precipitation and temperature. Snow depth = current depth (Open-Meteo model estimate, or the base you type
+      into a resort's chip) + forecast snowfall; it ignores melt, compaction and wind redistribution, so treat it as a guide. Resort coordinates/elevations (ski-areas.js) are approximate.
     </footer>
   </main>
 
